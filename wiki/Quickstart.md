@@ -65,7 +65,7 @@ clauth list           # account table with cached usage, no network
 | `clauth <profile>` | | switch to that profile and exit — deprecated, use `clauth switch <name>`; a codex name moves the codex active marker instead ([Codex](Codex#switch)) |
 | `clauth start <profile> [claude args…]` | `--isolated`, `--with-fallback`, `--explain` | run `claude` under that profile's own config dir; a codex profile runs `codex` under its own `CODEX_HOME` instead, and `--with-fallback` is refused there ([Codex](Codex#run)) |
 | `clauth start --auto [claude args…]` | `--isolated`, `--with-fallback`, `--explain` | start on the fallback-chain member with headroom for the models the session will run, taken in your `walk_order` |
-| `clauth login <profile>` | `--base-url`, `--api-key`, `--setup-token`, `--yes`, `--model` | add an account, or re-authenticate one in place |
+| `clauth login <profile>` | `--base-url`, `--api-key`, `--setup-token`, `--yes`, `--allow-account-change`, `--model` | add an account, or re-authenticate one in place |
 | `clauth login <profile> --codex` | `--browser` | adopt the `codex login` in your `~/.codex` as a codex profile; `--browser` mints a fresh ChatGPT login in the browser instead and leaves `~/.codex` alone ([Codex](Codex#add-an-account)) |
 | `clauth capture <profile>` | | save the login Claude Code is using now as a new profile; the first one becomes the active account |
 | `clauth rolling-token <profile>` | | serve the profile's sessions a rolling token re-stamped from its usage chain |

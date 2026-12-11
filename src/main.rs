@@ -1137,6 +1137,88 @@ fn confirm_claimed_reauth(target: &ProfileName, claimed: &Profile, is_api: bool)
     confirm_reauth(&reauth_prompt(target, Some(claimed), is_api))
 }
 
+/// Hold a finished browser login to the account `target` is for, before
+/// anything lands ([`actions::login_account_change`]). The login page signs in
+/// whichever account the browser already has, so `clauth login work` from a
+/// browser signed in as another account comes back with that account's login.
+/// A terminal is asked, default no. A script is refused, unlike the reauth
+/// confirm, which proceeds without a TTY: that confirm guards an overwrite the
+/// caller asked for, while this one guards an account nobody asked for.
+/// `allow` (`--allow-account-change`) keeps it either way and says so.
+fn check_login_account(
+    target: &ProfileName,
+    snapshot: actions::CaptureSnapshot,
+    allow: bool,
+) -> Result<actions::CaptureSnapshot> {
+    use std::io::IsTerminal as _;
+    let config = load_config()?;
+    let Some(change) = actions::login_account_change(&config, target, &snapshot.anchor) else {
+        return Ok(snapshot);
+    };
+    let what = account_change_text(target, &change);
+    if allow {
+        outln!("clauth: {what}. Keeping it (--allow-account-change).");
+        return Ok(snapshot);
+    }
+    if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+        outln!("clauth: {what}.");
+        out!("Save it to '{target}' anyway? [y/N] ");
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if reauth_confirmed(&answer) {
+            return Ok(snapshot);
+        }
+        anyhow::bail!("{}", account_change_refusal(target, false));
+    }
+    anyhow::bail!("{what}. {}", account_change_refusal(target, true))
+}
+
+/// The first eight characters of an account uuid: enough to tell accounts apart
+/// in a message without printing the whole id.
+fn short_account(id: &profile::AccountId) -> String {
+    id.chars().take(8).collect()
+}
+
+/// What changed, as one clause: the account the profile had, the one the login
+/// is for, and any other profile already on it.
+fn account_change_text(target: &ProfileName, change: &actions::LoginAccountChange) -> String {
+    let incoming = short_account(&change.incoming);
+    let held = (!change.held_by.is_empty()).then(|| {
+        let names: Vec<String> = change.held_by.iter().map(|n| format!("'{n}'")).collect();
+        names.join(", ")
+    });
+    match (&change.previous, held) {
+        (Some(previous), Some(held)) => format!(
+            "this login is for a different account than '{target}' had: it was {}, this is {incoming}, the account {held} uses",
+            short_account(previous)
+        ),
+        (Some(previous), None) => format!(
+            "this login is for a different account than '{target}' had: it was {}, this is {incoming}",
+            short_account(previous)
+        ),
+        (None, Some(held)) => {
+            format!("this login is for {incoming}, the account {held} already uses")
+        }
+        // `login_account_change_with` never reports a change with neither.
+        (None, None) => format!("this login is for an unexpected account ({incoming})"),
+    }
+}
+
+/// How to recover once the login is not kept. `scripted` adds the flag, since a
+/// script has no prompt to answer.
+fn account_change_refusal(target: &ProfileName, scripted: bool) -> String {
+    let keep = if scripted {
+        ", or pass --allow-account-change to keep this login"
+    } else {
+        ""
+    };
+    format!(
+        "Nothing was saved to '{target}'. The login page uses whichever account your browser is \
+         signed in to: open the link in a private window, sign in to the right account, and run \
+         `clauth login {target}` again{keep}."
+    )
+}
+
 /// One line of pasted `code#state` from a non-TTY stdin, for a driver that
 /// read the link off stdout and feeds the code back to the SAME process (the
 /// code is bound to this process's PKCE verifier). Reads through a `take` so
@@ -1503,7 +1585,9 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
                         std::io::stdin().is_terminal(),
                     )
                 } else {
-                    run_oauth(true, &target)
+                    run_oauth(true, &target).and_then(|snapshot| {
+                        check_login_account(&target, snapshot, args.allow_account_change)
+                    })
                 }
             },
         )?;
@@ -1561,7 +1645,11 @@ fn cmd_login(args: LoginArgs) -> Result<()> {
                 default: args.model.clone(),
                 ..Default::default()
             },
-            || run_oauth(false, &target),
+            || {
+                run_oauth(false, &target).and_then(|snapshot| {
+                    check_login_account(&target, snapshot, args.allow_account_change)
+                })
+            },
         )?;
         outln!("clauth: captured into profile '{target}'. Switch to it with:  clauth {target}");
     }

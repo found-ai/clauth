@@ -7912,3 +7912,90 @@ mod a_cli_login_lands_on_its_own_account {
         );
     }
 }
+
+// ── `login --allow-account-change` and the wrong-account check ──────────────
+
+/// The flag belongs to a browser login: a re-key, a setup-token capture or a
+/// codex adoption proves no account, so it would be accepted noise there.
+#[test]
+fn login_allow_account_change_parses_only_on_a_browser_login() {
+    assert!(login(&["login", "acme", "--allow-account-change"]).allow_account_change);
+    assert!(!login(&["login", "acme"]).allow_account_change);
+    for extra in [
+        ["--base-url", "https://x"].as_slice(),
+        ["--api-key", "k"].as_slice(),
+        ["--setup-token"].as_slice(),
+        ["--codex"].as_slice(),
+    ] {
+        let mut argv = vec!["login", "acme", "--allow-account-change"];
+        argv.extend_from_slice(extra);
+        let err = parse(&argv).expect_err("the flag must conflict with {extra:?}");
+        assert!(
+            err.to_string().contains("cannot be used with"),
+            "{extra:?} must read as a conflict, got: {err}"
+        );
+    }
+}
+
+fn account_change(
+    previous: Option<&str>,
+    incoming: &str,
+    held_by: &[&str],
+) -> actions::LoginAccountChange {
+    actions::LoginAccountChange {
+        previous: previous.map(profile::AccountId::from),
+        incoming: profile::AccountId::from(incoming),
+        held_by: held_by.iter().map(|n| ProfileName::from(*n)).collect(),
+    }
+}
+
+/// The message names the profile, both accounts by their first eight
+/// characters, and the sibling already on the new one: enough to see at a
+/// glance that the browser was signed in to `eugeneb3`.
+#[test]
+fn account_change_text_names_both_accounts_and_the_holder() {
+    let target = ProfileName::from("work");
+    assert_eq!(
+        account_change_text(
+            &target,
+            &account_change(
+                Some("6df39de7-2601-4d9f-9d30-c5190be05020"),
+                "b587a9fc-953a-4cde-acde-a1f27750591a",
+                &["eugeneb3"],
+            ),
+        ),
+        "this login is for a different account than 'work' had: it was 6df39de7, this is \
+         b587a9fc, the account 'eugeneb3' uses"
+    );
+    assert_eq!(
+        account_change_text(
+            &target,
+            &account_change(Some("6df39de7-2601"), "ffffffff-0000", &[]),
+        ),
+        "this login is for a different account than 'work' had: it was 6df39de7, this is ffffffff"
+    );
+    assert_eq!(
+        account_change_text(
+            &ProfileName::from("fresh"),
+            &account_change(None, "b587a9fc-953a", &["eugeneb3", "spare"]),
+        ),
+        "this login is for b587a9fc, the account 'eugeneb3', 'spare' already uses"
+    );
+}
+
+/// Both refusals say nothing landed and how to sign in to the right account;
+/// only the scripted one offers the flag, since a terminal already had the
+/// prompt.
+#[test]
+fn account_change_refusal_offers_the_flag_only_to_a_script() {
+    let target = ProfileName::from("work");
+    let prompted = account_change_refusal(&target, false);
+    let scripted = account_change_refusal(&target, true);
+    for text in [&prompted, &scripted] {
+        assert!(text.starts_with("Nothing was saved to 'work'."), "{text}");
+        assert!(text.contains("private window"), "{text}");
+        assert!(text.contains("`clauth login work`"), "{text}");
+    }
+    assert!(!prompted.contains("--allow-account-change"), "{prompted}");
+    assert!(scripted.contains("--allow-account-change"), "{scripted}");
+}

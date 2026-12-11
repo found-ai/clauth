@@ -18395,3 +18395,148 @@ fn the_cli_keeps_the_exemption_with_no_peer_write() {
     );
     crate::testutil::switch_race_seam::assert_empty();
 }
+
+// ── login_account_change: a re-login onto another account is caught ──────────
+
+fn roster(names: &[&str]) -> AppConfig {
+    AppConfig {
+        state: AppState::default(),
+        profiles: names
+            .iter()
+            .map(|n| Profile::new((*n).to_string(), None, None))
+            .collect(),
+    }
+}
+
+/// `anchors` as the injected read: each pair names a profile and its anchor.
+fn anchors_of(
+    anchors: &'static [(&'static str, &'static str)],
+) -> impl Fn(&ProfileName) -> Option<AccountId> {
+    move |p| {
+        anchors
+            .iter()
+            .find(|(n, _)| *n == p.as_str())
+            .map(|(_, a)| AccountId::from(*a))
+    }
+}
+
+fn proven(id: &str) -> AnchorAction {
+    AnchorAction::Proven(AccountId::from(id))
+}
+
+/// The 2026-12-11 report: `work` re-logged from a browser signed in as
+/// `eugeneb3`, so the login came back as eugeneb3's account. It is a change
+/// from `work`'s own account, and it names the profile already on it.
+#[test]
+fn login_account_change_flags_a_relogin_onto_a_siblings_account() {
+    let config = roster(&["work", "eugeneb3", "eugeneb4"]);
+    let anchors = anchors_of(&[
+        ("work", "6df39de7-work"),
+        ("eugeneb3", "b587a9fc-three"),
+        ("eugeneb4", "64194fa8-four"),
+    ]);
+    let change =
+        login_account_change_with(&config, &"work".into(), &proven("b587a9fc-three"), anchors)
+            .expect("a sibling's account must be flagged");
+    assert_eq!(change.previous, Some(AccountId::from("6df39de7-work")));
+    assert_eq!(change.incoming, AccountId::from("b587a9fc-three"));
+    assert_eq!(change.held_by, vec![ProfileName::from("eugeneb3")]);
+}
+
+/// The repair run: the same profile signed back in to its own account is no
+/// change, whatever else is on the roster.
+#[test]
+fn login_account_change_accepts_the_profiles_own_account() {
+    let config = roster(&["work", "eugeneb3"]);
+    let anchors = anchors_of(&[("work", "6df39de7-work"), ("eugeneb3", "b587a9fc-three")]);
+    assert_eq!(
+        login_account_change_with(&config, &"work".into(), &proven("6df39de7-work"), anchors),
+        None
+    );
+}
+
+/// An account no profile has seen, replacing the profile's own, is still a
+/// change: the browser may be signed in to an account clauth never stored.
+#[test]
+fn login_account_change_flags_an_unknown_account_replacing_the_profiles_own() {
+    let config = roster(&["work", "eugeneb3"]);
+    let anchors = anchors_of(&[("work", "6df39de7-work"), ("eugeneb3", "b587a9fc-three")]);
+    let change =
+        login_account_change_with(&config, &"work".into(), &proven("ffffffff-other"), anchors)
+            .expect("a different account must be flagged");
+    assert_eq!(change.previous, Some(AccountId::from("6df39de7-work")));
+    assert!(change.held_by.is_empty());
+}
+
+/// With no anchor to compare (a new profile, or one whose anchor was lost) the
+/// only evidence is a sibling already on the account: flagged then, and only
+/// then.
+#[test]
+fn login_account_change_without_an_anchor_flags_only_a_held_account() {
+    let config = roster(&["fresh", "eugeneb3"]);
+    let anchors = anchors_of(&[("eugeneb3", "b587a9fc-three")]);
+    let change = login_account_change_with(
+        &config,
+        &"fresh".into(),
+        &proven("b587a9fc-three"),
+        &anchors,
+    )
+    .expect("an account a sibling holds must be flagged");
+    assert_eq!(change.previous, None);
+    assert_eq!(change.held_by, vec![ProfileName::from("eugeneb3")]);
+
+    assert_eq!(
+        login_account_change_with(&config, &"fresh".into(), &proven("ffffffff-new"), &anchors),
+        None,
+        "a first login on an account nobody holds is the normal case"
+    );
+}
+
+/// Only a proven login names an account, and a blank anchor on either side
+/// proves nothing: none of these can be judged, so none is flagged.
+#[test]
+fn login_account_change_ignores_unproven_unchanged_and_blank_anchors() {
+    let config = roster(&["work", "eugeneb3"]);
+    let anchors = anchors_of(&[("work", "6df39de7-work"), ("eugeneb3", "  ")]);
+    for anchor in [AnchorAction::Unproven, AnchorAction::Unchanged, proven(" ")] {
+        assert_eq!(
+            login_account_change_with(&config, &"work".into(), &anchor, &anchors),
+            None,
+            "{anchor:?} must not be judged"
+        );
+    }
+    let blank_own = anchors_of(&[("work", ""), ("eugeneb3", "b587a9fc-three")]);
+    let change = login_account_change_with(
+        &config,
+        &"work".into(),
+        &proven("b587a9fc-three"),
+        blank_own,
+    )
+    .expect("a blank own anchor reads as none, so the held account still flags");
+    assert_eq!(
+        change.previous, None,
+        "a blank anchor is no previous account"
+    );
+}
+
+/// The production read: the anchors are the profiles' `account_id.json` files.
+#[test]
+fn login_account_change_reads_the_anchors_on_disk() {
+    let _home = HomeSandbox::new();
+    let config = roster(&["work", "eugeneb3"]);
+    crate::testutil::persist_profiles(&config.profiles);
+    for (name, id) in [("work", "6df39de7-work"), ("eugeneb3", "b587a9fc-three")] {
+        assert!(crate::profile_cache::write_profile_cache_reported(
+            &name.into(),
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+            &AccountId::from(id),
+        ));
+    }
+    let change = login_account_change(&config, &"work".into(), &proven("b587a9fc-three"))
+        .expect("the on-disk anchors must flag the sibling's account");
+    assert_eq!(change.held_by, vec![ProfileName::from("eugeneb3")]);
+    assert_eq!(
+        login_account_change(&config, &"work".into(), &proven("6df39de7-work")),
+        None
+    );
+}
