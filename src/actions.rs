@@ -3731,6 +3731,81 @@ pub(crate) enum AnchorAction {
     Unchanged,
 }
 
+/// A finished re-login whose account is not the one the profile held. The login
+/// page signs in whichever account the browser already has, so a re-login of
+/// `work` from a browser signed in as another account mints that account's
+/// login, and with `rolling_token` set the profile's sessions follow it at the
+/// next rotation. Nothing else catches this: the tokens are new, so no store
+/// matches them, and the anchor is simply rewritten on commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LoginAccountChange {
+    /// The account the profile's anchor named before this login. `None` when
+    /// it had none, so only `held_by` raised the change.
+    pub(crate) previous: Option<AccountId>,
+    /// The account this login proved it belongs to.
+    pub(crate) incoming: AccountId,
+    /// Other profiles whose anchor already names `incoming`.
+    pub(crate) held_by: Vec<ProfileName>,
+}
+
+/// Whether committing a login proven to be `anchor`'s account onto `name`
+/// changes the account behind it: [`login_account_change_with`] over the
+/// anchors on disk.
+pub(crate) fn login_account_change(
+    config: &AppConfig,
+    name: &ProfileName,
+    anchor: &AnchorAction,
+) -> Option<LoginAccountChange> {
+    login_account_change_with(config, name, anchor, |p| {
+        crate::profile_cache::load_profile_cache::<AccountId>(
+            p,
+            crate::profile_cache::ACCOUNT_ID_CACHE_FILE,
+        )
+    })
+}
+
+/// The decision behind [`login_account_change`], with the anchor read
+/// injected. Only a PROVEN login can be judged: an unproven one names no
+/// account, and an api re-key keeps the stored one. Blank anchors count as
+/// absent, since two blanks never prove identity. A login that matches the
+/// profile's own anchor is never a change, even if a sibling holds the same
+/// account. Otherwise it is one when the profile's anchor names another
+/// account, or when it had none and a sibling already holds this account,
+/// which is the browser-signed-in-elsewhere case on a profile whose anchor
+/// was lost.
+pub(crate) fn login_account_change_with(
+    config: &AppConfig,
+    name: &ProfileName,
+    anchor: &AnchorAction,
+    anchor_of: impl Fn(&ProfileName) -> Option<AccountId>,
+) -> Option<LoginAccountChange> {
+    let AnchorAction::Proven(incoming) = anchor else {
+        return None;
+    };
+    if incoming.trim().is_empty() {
+        return None;
+    }
+    let read = |p: &ProfileName| anchor_of(p).filter(|a| !a.trim().is_empty());
+    let previous = read(name);
+    if previous.as_ref() == Some(incoming) {
+        return None;
+    }
+    let held_by: Vec<ProfileName> = config
+        .profiles
+        .iter()
+        .filter(|p| &p.name != name && read(&p.name).as_ref() == Some(incoming))
+        .map(|p| p.name.clone())
+        .collect();
+    if previous.is_none() && held_by.is_empty() {
+        return None;
+    }
+    Some(LoginAccountChange {
+        previous,
+        incoming: incoming.clone(),
+        held_by,
+    })
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct CaptureSnapshot {
     pub(crate) credentials: Option<ClaudeCredentials>,

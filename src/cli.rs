@@ -669,6 +669,12 @@ pub(crate) struct LoginArgs {
     /// Replace an existing long-lived token unprompted.
     #[arg(long, short = 'y', requires = "setup_token")]
     pub(crate) yes: bool,
+    /// Keep a re-login that belongs to a different account than the profile
+    /// had, or to one another profile already uses. Without it a terminal asks
+    /// first and a script is refused, since the login page signs in whichever
+    /// account the browser already has.
+    #[arg(long, conflicts_with_all = ["base_url", "api_key", "setup_token", "codex"])]
+    pub(crate) allow_account_change: bool,
     /// Default model for the profile: fable, opus, sonnet, haiku, opusplan, or a
     /// full model id.
     #[arg(long, value_name = "ID")]
@@ -686,6 +692,7 @@ pub(crate) const LOGIN_FLAGS: &[&str] = &[
     "--browser",
     "--yes",
     "-y",
+    "--allow-account-change",
     "--model",
 ];
 

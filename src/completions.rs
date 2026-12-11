@@ -455,6 +455,10 @@ const ZSH_LOGIN_DESCS: &[(&str, &str)] = &[
     ),
     ("--yes", "replace an existing long-lived token unprompted"),
     ("-y", "replace an existing long-lived token unprompted"),
+    (
+        "--allow-account-change",
+        "keep a re-login that belongs to a different account",
+    ),
     ("--model", "set the default model before signing in"),
 ];
 
@@ -472,6 +476,10 @@ const FISH_LOGIN_DESCS: &[(&str, &str)] = &[
     ),
     ("--yes", "Replace an existing long-lived token unprompted"),
     ("-y", "Replace an existing long-lived token unprompted"),
+    (
+        "--allow-account-change",
+        "Keep a re-login that belongs to a different account",
+    ),
     ("--model", "Set default model before signing in"),
 ];
 
